@@ -132,10 +132,11 @@ async function getSales(req, res) {
       date_to,
       user_id,
       payment_method,
-      page = 1,
-      limit = 20
+      search
     } = req.query;
-    const offset = (parseInt(page) - 1) * parseInt(limit);
+    const page = Math.max(1, parseInt(req.query.page) || 1);
+    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit) || 20));
+    const offset = (page - 1) * limit;
 
     let where = ["s.status = 'completed'", 's.module_id = ?'];
     let params = [req.module.id];
@@ -161,6 +162,19 @@ async function getSales(req, res) {
       params.push(payment_method);
     }
 
+    if (search && String(search).trim()) {
+      where.push(`(
+        s.reference_no LIKE ? OR
+        s.customer_name LIKE ? OR
+        s.customer_phone LIKE ? OR
+        s.mpesa_ref LIKE ? OR
+        u.name LIKE ? OR
+        EXISTS (SELECT 1 FROM sale_items x WHERE x.sale_id = s.id AND x.product_name LIKE ?)
+      )`);
+      const q = `%${String(search).trim().replace(/[\\%_]/g, '\\$&')}%`;
+      params.push(q, q, q, q, q, q);
+    }
+
     const whereClause = `WHERE ${where.join(' AND ')}`;
 
     const [sales] = await pool.query(`
@@ -174,19 +188,30 @@ async function getSales(req, res) {
       ${whereClause}
       ORDER BY s.sold_at DESC
       LIMIT ? OFFSET ?
-    `, [...params, parseInt(limit), offset]);
+    `, [...params, limit, offset]);
 
-    const [countRows] = await pool.query(
-      `SELECT COUNT(*) as total FROM sales s ${whereClause}`, params
-    );
+    // Totals over ALL matching sales, not just this page
+    const [countRows] = await pool.query(`
+      SELECT
+        COUNT(*) AS total,
+        COALESCE(SUM(s.total_amount), 0) AS revenue,
+        COALESCE(SUM((SELECT SUM(si.line_profit) FROM sale_items si WHERE si.sale_id = s.id)), 0) AS profit
+      FROM sales s
+      JOIN users u ON s.user_id = u.id
+      ${whereClause}
+    `, params);
 
     res.json({
       sales,
+      summary: {
+        revenue: parseFloat(countRows[0].revenue),
+        profit: parseFloat(countRows[0].profit)
+      },
       pagination: {
         total: countRows[0].total,
-        page: parseInt(page),
-        limit: parseInt(limit),
-        pages: Math.ceil(countRows[0].total / parseInt(limit))
+        page,
+        limit,
+        pages: Math.ceil(countRows[0].total / limit)
       }
     });
   } catch (err) {

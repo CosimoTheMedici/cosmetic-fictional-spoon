@@ -5,74 +5,117 @@
 const { pool } = require('../config/database');
 
 /**
- * GET /api/products?search=&category=&low_stock=true
- * Search products using keywords — fast POS lookup for attendants
- * Supports: product name, brand, keywords, SKU, barcode
+ * GET /api/products?search=&category=&brand=&status=&sort=&page=&limit=
+ * Every word in `search` must match somewhere (name, brand, keywords, SKU,
+ * barcode or category), so "mentor grade 4" finds "Mentor English Grade 4".
  */
+const SORTS = {
+  name_asc: 'p.name ASC, p.id ASC',
+  name_desc: 'p.name DESC, p.id DESC',
+  price_asc: 'p.selling_price ASC, p.id ASC',
+  price_desc: 'p.selling_price DESC, p.id DESC',
+  stock_asc: 'p.quantity_in_stock ASC, p.id ASC',
+  stock_desc: 'p.quantity_in_stock DESC, p.id DESC',
+  newest: 'p.created_at DESC, p.id DESC',
+};
+const STATUSES = {
+  in_stock: 'p.quantity_in_stock > p.low_stock_threshold',
+  low_stock: 'p.quantity_in_stock > 0 AND p.quantity_in_stock <= p.low_stock_threshold',
+  out_of_stock: 'p.quantity_in_stock = 0',
+};
+
 async function getProducts(req, res) {
   try {
-    const { search, category, low_stock, page = 1, limit = 50 } = req.query;
-    const offset = (parseInt(page) - 1) * parseInt(limit);
+    const { search, category, brand, status, sort, low_stock } = req.query;
+    const page = Math.max(1, parseInt(req.query.page) || 1);
+    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit) || 50));
+    const offset = (page - 1) * limit;
 
-    let where = ['p.is_active = 1', 'p.module_id = ?'];
-    let params = [req.module.id];
+    const where = ['p.is_active = 1', 'p.module_id = ?'];
+    const params = [req.module.id];
 
-    // Full-text search across name, brand, and search_keywords
-    if (search && search.trim()) {
+    const words = String(search || '').trim().split(/\s+/).filter(Boolean).slice(0, 8);
+    for (const word of words) {
       where.push(`(
-        p.name LIKE ? OR 
-        p.brand LIKE ? OR 
-        p.search_keywords LIKE ? OR 
-        p.sku LIKE ? OR 
-        p.barcode LIKE ?
+        p.name LIKE ? OR
+        p.brand LIKE ? OR
+        p.search_keywords LIKE ? OR
+        p.sku LIKE ? OR
+        p.barcode LIKE ? OR
+        c.name LIKE ?
       )`);
-      const q = `%${search.trim()}%`;
-      params.push(q, q, q, q, q);
+      const q = `%${word.replace(/[\\%_]/g, '\\$&')}%`;
+      params.push(q, q, q, q, q, q);
     }
 
-    if (category) {
+    if (parseInt(category)) {
       where.push('p.category_id = ?');
       params.push(parseInt(category));
     }
-
-    // Filter products that need restocking
-    if (low_stock === 'true') {
-      where.push('p.quantity_in_stock <= p.low_stock_threshold');
+    if (brand) {
+      where.push('TRIM(p.brand) = ?');
+      params.push(String(brand).trim());
     }
+    if (Object.hasOwn(STATUSES, status)) where.push(STATUSES[status]);
+    if (low_stock === 'true') where.push('p.quantity_in_stock <= p.low_stock_threshold');
 
-    const whereClause = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    const from = `FROM products p LEFT JOIN categories c ON p.category_id = c.id
+      WHERE ${where.join(' AND ')}`;
+    const orderBy = Object.hasOwn(SORTS, sort) ? SORTS[sort] : SORTS.name_asc;
 
-    const [products] = await pool.query(`
-      SELECT 
-        p.*,
-        c.name AS category_name,
-        -- Calculate profit margin percentage
-        ROUND(((p.selling_price - p.buying_price) / p.buying_price) * 100, 2) AS margin_percent,
-        -- Flag low stock items
-        CASE WHEN p.quantity_in_stock <= p.low_stock_threshold THEN 1 ELSE 0 END AS is_low_stock
-      FROM products p
-      LEFT JOIN categories c ON p.category_id = c.id
-      ${whereClause}
-      ORDER BY p.name ASC
-      LIMIT ? OFFSET ?
-    `, [...params, parseInt(limit), offset]);
-
-    // Get total count for pagination
-    const [countRows] = await pool.query(`
-      SELECT COUNT(*) as total FROM products p ${whereClause}
-    `, params);
+    const [[products], [[stats]]] = await Promise.all([
+      pool.query(`
+        SELECT
+          p.*,
+          c.name AS category_name,
+          ROUND(((p.selling_price - p.buying_price) / p.buying_price) * 100, 2) AS margin_percent,
+          CASE WHEN p.quantity_in_stock <= p.low_stock_threshold THEN 1 ELSE 0 END AS is_low_stock
+        ${from}
+        ORDER BY ${orderBy}
+        LIMIT ? OFFSET ?
+      `, [...params, limit, offset]),
+      // Totals over ALL matching rows, not just this page
+      pool.query(`
+        SELECT
+          COUNT(*) AS total,
+          COALESCE(SUM(p.quantity_in_stock * p.selling_price), 0) AS retail_value,
+          COALESCE(SUM(p.quantity_in_stock <= p.low_stock_threshold), 0) AS low_stock_count
+        ${from}
+      `, params),
+    ]);
 
     res.json({
       products,
+      summary: {
+        retail_value: parseFloat(stats.retail_value),
+        low_stock_count: Number(stats.low_stock_count),
+      },
       pagination: {
-        total: countRows[0].total,
-        page: parseInt(page),
-        limit: parseInt(limit),
-        pages: Math.ceil(countRows[0].total / parseInt(limit))
+        total: stats.total,
+        page,
+        limit,
+        pages: Math.ceil(stats.total / limit)
       }
     });
   } catch (err) {
     console.error('Get products error:', err);
+    res.status(500).json({ message: 'Server error.' });
+  }
+}
+
+/**
+ * GET /api/products/brands
+ * Distinct brands in this module, for the brand dropdown
+ */
+async function getBrands(req, res) {
+  try {
+    const [rows] = await pool.query(`
+      SELECT DISTINCT TRIM(brand) AS brand FROM products
+      WHERE is_active = 1 AND module_id = ? AND TRIM(COALESCE(brand, '')) <> ''
+      ORDER BY brand
+    `, [req.module.id]);
+    res.json({ brands: rows.map(r => r.brand) });
+  } catch (err) {
     res.status(500).json({ message: 'Server error.' });
   }
 }
@@ -317,6 +360,7 @@ async function getLowStock(req, res) {
 
 module.exports = {
   getProducts,
+  getBrands,
   getProduct,
   createProduct,
   updateProduct,
