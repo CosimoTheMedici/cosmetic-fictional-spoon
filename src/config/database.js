@@ -67,7 +67,7 @@ async function testConnection() {
   }
 }
 
-// Helper: Execute query and return all rows (matches Python's fetchall)
+// Helper: Execute query and return all rows  
 async function query(sql, params = null) {
   const connection = await pool.getConnection();
   try {
