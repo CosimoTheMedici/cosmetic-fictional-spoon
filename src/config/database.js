@@ -4,14 +4,14 @@
 // ============================================================
 const mysql = require("mysql2/promise");
 require("dotenv").config();
-const fs = require("fs"); // Added for SSL certificate handling
-const path = require("path");
+// const fs = require("fs"); // Added for SSL certificate handling
+// const path = require("path");
 require("dotenv").config();
 
 // Connection timeout in seconds (matches Python's timeout=10)
 const TIMEOUT = 10;
-const caPath2 = process.env.DB_SSL_CA || path.join(__dirname, "..", "ca.pem");
-const caPath = path.join(__dirname, "ca.pem"); // Looks for ca.pem in same folder
+//const caPath2 = process.env.DB_SSL_CA || path.join(__dirname, "..", "ca.pem");
+//const caPath = path.join(__dirname, "ca.pem"); // Looks for ca.pem in same folder
 
 console.log(caPath2);
 
@@ -42,17 +42,18 @@ const pool = mysql.createPool({
   keepAliveInitialDelay: 0,
 
   // SSL configuration (for Aiven)
-  ssl: {
-    rejectUnauthorized: true, // SSL verification enabled
-    // If you have a CA certificate file:
-    ca: fs.readFileSync(caPath),
-  },
+  // ssl: {
+  //   rejectUnauthorized: true, // SSL verification enabled
+  //   // If you have a CA certificate file:
+  //   ca: fs.readFileSync(caPath),
+  // },
 });
 
 // Test the connection on startup (matches Python's test_connection)
 async function testConnection() {
   let connection;
   try {
+    console.log(caPath2);
     connection = await pool.getConnection();
     const [rows] = await connection.query("SELECT VERSION() as version");
     console.log("✅ MySQL connected successfully");

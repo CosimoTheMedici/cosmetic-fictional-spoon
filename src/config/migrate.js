@@ -211,19 +211,52 @@ async function migrate() {
   // ADD module_id COLUMNS to existing tables (item-management
   // and sales scoping). Uses IF NOT EXISTS (MySQL 8+ / Aiven).
   // ----------------------------------------------------------
-  const alters = [
-    `ALTER TABLE categories ADD COLUMN IF NOT EXISTS module_id INT NULL AFTER id`,
-    `ALTER TABLE products   ADD COLUMN IF NOT EXISTS module_id INT NULL AFTER id`,
-    `ALTER TABLE sales      ADD COLUMN IF NOT EXISTS module_id INT NULL AFTER id`,
-  ];
-  for (const alter of alters) {
-    try {
-      await pool.query(alter);
-      console.log(`  ✅ ${alter.split('ADD COLUMN')[0].trim()} has module_id`);
-    } catch (err) {
-      console.error(`  ❌ Error altering table:`, err.message);
+  // const alters = [
+  //   `ALTER TABLE categories ADD COLUMN IF NOT EXISTS module_id INT NULL AFTER id`,
+  //   `ALTER TABLE products   ADD COLUMN IF NOT EXISTS module_id INT NULL AFTER id`,
+  //   `ALTER TABLE sales      ADD COLUMN IF NOT EXISTS module_id INT NULL AFTER id`,
+  // ];
+  // for (const alter of alters) {
+  //   try {
+  //     await pool.query(alter);
+  //     console.log(`  ✅ ${alter.split('ADD COLUMN')[0].trim()} has module_id`);
+  //   } catch (err) {
+  //     console.error(`  ❌ Error altering table:`, err.message);
+  //   }
+  // }
+
+  // ----------------------------------------------------------
+// ADD module_id COLUMNS to existing tables (MySQL 8.0.29+ compatible)
+// Uses information_schema for versions before 8.0.29
+// ----------------------------------------------------------
+const columnChecks = [
+  { table: 'categories', column: 'module_id', definition: 'INT NULL AFTER id' },
+  { table: 'products', column: 'module_id', definition: 'INT NULL AFTER id' },
+  { table: 'sales', column: 'module_id', definition: 'INT NULL AFTER id' }
+];
+
+for (const { table, column, definition } of columnChecks) {
+  try {
+    // Check if column exists using information_schema
+    const [rows] = await pool.query(
+      `SELECT COUNT(*) as exists_count 
+       FROM information_schema.COLUMNS 
+       WHERE TABLE_SCHEMA = DATABASE() 
+       AND TABLE_NAME = ? 
+       AND COLUMN_NAME = ?`,
+      [table, column]
+    );
+    
+    if (rows[0].exists_count === 0) {
+      await pool.query(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+      console.log(`  ✅ Added "${column}" to "${table}"`);
+    } else {
+      console.log(`  ⏭️  "${column}" already exists in "${table}"`);
     }
+  } catch (err) {
+    console.error(`  ❌ Error altering "${table}":`, err.message);
   }
+}
 
   // Category names used to be globally unique; now that categories are
   // scoped per module, "Fiction" (bookshop) shouldn't collide with a
