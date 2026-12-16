@@ -53,7 +53,6 @@ const pool = mysql.createPool({
 async function testConnection() {
   let connection;
   try {
-    console.log(caPath2);
     connection = await pool.getConnection();
     const [rows] = await connection.query("SELECT VERSION() as version");
     console.log("✅ MySQL connected successfully");
