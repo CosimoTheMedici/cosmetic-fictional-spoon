@@ -13,7 +13,7 @@ const TIMEOUT = 10;
 //const caPath2 = process.env.DB_SSL_CA || path.join(__dirname, "..", "ca.pem");
 //const caPath = path.join(__dirname, "ca.pem"); // Looks for ca.pem in same folder
 
-console.log(caPath2);
+// console.log(caPath2);
 
 // Create a connection pool matching Python's settings
 const pool = mysql.createPool({
